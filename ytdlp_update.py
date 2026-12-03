@@ -66,6 +66,12 @@ def activate(root: Path, bundle: Path) -> str | None:
     version, path = cur
     if vtuple(version) <= vtuple(bundled_version(bundle)):
         return None
+    if any(name.split(".")[0] in PACKAGES for name in sys.modules):
+        # 內建版已經被載入（有模組在這之前 import 了 yt_dlp）：排進 sys.path 也不會換成新版。
+        # 不回報「使用更新版」，啟動訊息才不會誤寫「自動更新版」；這是程式錯誤，寫進 engine.log 方便追查
+        # （server.py 的匯入順序與 test_frozen_server_loads_downloaded_ytdlp_update 負責防止它發生）
+        print(f"yt-dlp 更新版 {version} 無法套用：內建版本已先載入", file=sys.stderr, flush=True)
+        return None
     sys.path.insert(0, str(path))
     return version
 

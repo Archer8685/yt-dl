@@ -1,4 +1,5 @@
 """build_opts 與安全檢查的單元測試（不連網）。"""
+import os
 from pathlib import Path
 
 import pytest
@@ -455,6 +456,74 @@ def test_app_update_rejects_bad_checksum_or_failed_verify(tmp_path, fake_pypi):
     assert u.current(tmp_path) is None
 
 
+def _unload_ytdlp(monkeypatch):
+    """暫時把已載入的 yt_dlp 模組移出 sys.modules（測試結束時 monkeypatch 會放回去）。"""
+    import ytdlp_update as u
+    for name in [n for n in u.sys.modules if n.split(".")[0] in u.PACKAGES]:
+        monkeypatch.delitem(u.sys.modules, name)
+
+
+def _fake_overlay(tmp_path, version="2026.11.1", bundled="2026.10.26"):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "bundled-ytdlp.txt").write_text(bundled)
+    pkg = tmp_path / "ytdlp" / version / "yt_dlp"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (tmp_path / "ytdlp" / "current.json").write_text(f'{{"version": "{version}", "dir": "{version}"}}')
+    return bundle, pkg
+
+
+def test_overlay_not_claimed_when_bundled_ytdlp_already_imported(tmp_path, monkeypatch):
+    """內建 yt_dlp 已先載入時，排進 sys.path 也換不了版本：不能回報「使用更新版」（v1.3.0 重新啟動無效的原因）。"""
+    import ytdlp_update as u
+    bundle, pkg = _fake_overlay(tmp_path)
+    monkeypatch.setattr(u.sys, "path", list(u.sys.path))
+    assert "yt_dlp" in u.sys.modules  # server 已在這個測試程序載入過
+    assert u.activate(tmp_path, bundle) is None
+    assert str(pkg.parent) not in u.sys.path
+
+
+def test_frozen_server_loads_downloaded_ytdlp_update(tmp_path):
+    """打包版啟動時，使用者資料夾裡較新的 yt-dlp 要真的被載入（引擎與 engine_messages 用的都是新版）。
+
+    v1.3.0：server.py 先 import engine_messages，內建的 yt_dlp 搶先載入，更新版永遠套用不了；
+    每次啟動都重新下載同一版，設定頁停在「新版已下載」，按「重新啟動以套用」重開後還是舊版。
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    import yt_dlp
+    real = yt_dlp.version.__version__
+    # 打包版的使用者資料夾（server._user_data_dir）：Windows 看 LOCALAPPDATA，macOS 看 HOME，Linux 看 XDG_DATA_HOME
+    data = tmp_path / "Library" / "Application Support" if sys.platform == "darwin" else tmp_path
+    root = data / "YT-Downloader"
+    pkg = root / "ytdlp" / "2099.1.1" / "yt_dlp"
+    shutil.copytree(Path(yt_dlp.__file__).parent, pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    ver = pkg / "version.py"
+    ver.write_text(ver.read_text(encoding="utf-8").replace(real, "2099.1.1"), encoding="utf-8")
+    (root / "ytdlp" / "current.json").write_text('{"version": "2099.1.1", "dir": "2099.1.1"}')
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "bundled-ytdlp.txt").write_text(real)
+    code = (
+        "import sys; sys.frozen = True; sys._MEIPASS = sys.argv[1]\n"
+        "import server\n"
+        "m = sys.modules[server.em.DownloadError.__module__]\n"
+        "print(server.YTDLP_OVERLAY, server.yt_dlp.version.__version__, server.yt_dlp.__file__, m.__file__, sep='|')\n"
+    )
+    env = {**os.environ, "LOCALAPPDATA": str(tmp_path), "XDG_DATA_HOME": str(tmp_path), "HOME": str(tmp_path),
+           "YTDL_DOWNLOAD_DIR": str(tmp_path / "downloads"), "YTDL_AUTO_UPDATE": "0",
+           "PYTHONPATH": str(Path(server.__file__).parent), "PYTHONIOENCODING": "utf-8"}
+    p = subprocess.run([sys.executable, "-c", code, str(bundle)], capture_output=True, text=True, env=env,
+                       timeout=120, check=False)
+    assert p.returncode == 0, p.stderr
+    overlay, loaded, engine_file, em_file = p.stdout.strip().splitlines()[-1].split("|")
+    assert (overlay, loaded) == ("2099.1.1", "2099.1.1")
+    assert Path(engine_file).is_relative_to(pkg) and Path(em_file).is_relative_to(pkg)
+
+
 def test_overlay_only_used_when_newer_than_bundled(tmp_path, monkeypatch):
     import ytdlp_update as u
     bundle = tmp_path / "bundle"
@@ -465,6 +534,7 @@ def test_overlay_only_used_when_newer_than_bundled(tmp_path, monkeypatch):
     (pkg / "__init__.py").write_text("")
     (tmp_path / "ytdlp" / "current.json").write_text('{"version": "2026.11.1", "dir": "2026.11.1"}')
     monkeypatch.setattr(u.sys, "path", list(u.sys.path))
+    _unload_ytdlp(monkeypatch)  # 測試程序早就載入了 yt_dlp；模擬打包版啟動時還沒載入的狀態
     assert u.activate(tmp_path, bundle) == "2026.11.1"
     assert u.sys.path[0] == str(pkg.parent)
     (bundle / "bundled-ytdlp.txt").write_text("2026.12.1")  # 安裝了更新的 App → 舊的更新失效

@@ -937,6 +937,10 @@ def test_disk_full_points_to_storage_settings(scripted, monkeypatch):
 def test_http_403_suggests_update_when_newer_ytdlp_exists(scripted, monkeypatch):
     scripted.script = lambda y: (_ for _ in ()).throw(
         server.yt_dlp.utils.DownloadError("ERROR: unable to download video data: HTTP Error 403: Forbidden"))
+    # 不看 PyPI 實際的最新版（PyPI 有比測試環境新的 yt-dlp 時，第一個斷言就會失敗）
+    monkeypatch.setitem(server._LATEST, "version", None)
+    monkeypatch.setitem(server._LATEST, "checked", time.time())
+    monkeypatch.setitem(server.UPDATE_STATE, "ready", None)
     job = new_job()
     server.run_job(job)
     assert job.to_dict()["error_action"] == "resume"

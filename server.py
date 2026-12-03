@@ -25,8 +25,11 @@ from pathlib import Path
 
 from flask import Flask, abort, has_request_context, jsonify, request, send_file, send_from_directory
 
-import engine_messages as em
 import ytdlp_update
+
+# 注意：在下面的 ytdlp_update.activate() 之前，不能匯入任何會載入 yt_dlp 的模組（例如 engine_messages）。
+# 一旦內建的 yt_dlp 先進了 sys.modules，自動更新下載的新版就永遠不會被載入，
+# 設定頁會一直停在「新版已下載」、按「重新啟動以套用」也沒有效果（v1.3.0 的問題）。
 
 APP_NAME = "YT-Downloader"
 # PyInstaller 打包版（.exe / macOS）：程式本身解壓在暫存資料夾，設定與 cookies 改存使用者資料夾
@@ -64,6 +67,8 @@ except Exception:
     YTDLP_OVERLAY = None
     import yt_dlp
 from yt_dlp.utils import DownloadCancelled, download_range_func, parse_duration, prepend_extension
+
+import engine_messages as em  # 會載入 yt_dlp 的例外類別，必須在 activate() 之後
 
 try:  # 「連同檔案刪除」改成移到資源回收筒（macOS 是垃圾桶）
     from send2trash import send2trash
